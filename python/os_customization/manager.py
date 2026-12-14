@@ -11,10 +11,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 
 STATUS_FILENAME = "status.json"
@@ -31,6 +32,77 @@ SUPPORTED_REGULAR_FILE_MODES = stat.S_IFREG | stat.S_IFLNK | stat.S_IFDIR
 
 class CustomizationError(RuntimeError):
     pass
+
+
+# --- Commit gating on the Core OS Health monitor (ci4rail/yocto-images#162) ---
+#
+# The Core OS Health monitor reports whether every Critical service is healthy
+# through ``/usr/bin/ci4rail-health-status``: exit 0 means healthy, anything
+# else means not healthy, with a one-line reason on stdout.  A candidate is
+# committed only once it reports healthy, within a deadline.
+#
+# These values belong to the Core OS and are deliberately not configurable
+# through the environment or ``/etc``: an os-customization must not be able to
+# weaken the gate that decides whether it is committed.
+
+# Absolute path, not looked up in PATH, so a customization cannot shadow it.
+CORE_OS_HEALTH_STATUS_COMMAND = Path("/usr/bin/ci4rail-health-status")
+# Spec #157: commit only once healthy, at most 10 min after the check starts.
+CORE_OS_HEALTH_DEADLINE_SECONDS = 600.0
+CORE_OS_HEALTH_POLL_INTERVAL_SECONDS = 5.0
+# The command only reads the monitor's state; a hang is treated as unhealthy.
+CORE_OS_HEALTH_COMMAND_TIMEOUT_SECONDS = 20.0
+
+
+def _ask_core_os_health(command: Path, timeout: float) -> tuple[bool, str]:
+    try:
+        result = subprocess.run(
+            [str(command)], capture_output=True, text=True, check=False, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"{command} did not answer within {timeout:g} s"
+    except OSError as exc:
+        return False, f"cannot run {command}: {exc}"
+    reason = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+    if result.returncode == 0:
+        return True, reason or "healthy"
+    return False, reason or f"{command} exited with {result.returncode}"
+
+
+def wait_until_core_os_healthy(
+    command: Optional[Path] = None,
+    deadline_seconds: Optional[float] = None,
+    poll_interval_seconds: Optional[float] = None,
+    command_timeout_seconds: Optional[float] = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[bool, str]:
+    """Return ``(True, reason)`` once healthy, ``(False, reason)`` at the deadline.
+
+    A Core OS that ships no Health monitor (the command does not exist) counts
+    as healthy, so the customization tool keeps working on older Core OS
+    releases.  The command lives on the read-only, verified rootfs, so its
+    absence means the release has no Health monitor, not that it was removed.
+
+    Arguments left out take the module's Core OS values.
+    """
+    command = CORE_OS_HEALTH_STATUS_COMMAND if command is None else command
+    deadline_seconds = CORE_OS_HEALTH_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
+    poll_interval_seconds = CORE_OS_HEALTH_POLL_INTERVAL_SECONDS if poll_interval_seconds is None else poll_interval_seconds
+    if command_timeout_seconds is None:
+        command_timeout_seconds = CORE_OS_HEALTH_COMMAND_TIMEOUT_SECONDS
+    if not command.exists():
+        return True, f"{command} not present: Core OS has no Health monitor, not gating"
+
+    deadline = monotonic() + deadline_seconds
+    while True:
+        healthy, reason = _ask_core_os_health(command, command_timeout_seconds)
+        if healthy:
+            return True, reason
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False, f"Core OS not healthy within {deadline_seconds:g} s: {reason}"
+        sleep(min(poll_interval_seconds, remaining))
 
 
 @dataclass(frozen=True)

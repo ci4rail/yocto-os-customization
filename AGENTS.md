@@ -417,6 +417,19 @@ Checks requiring the candidate system to actually run belong in the post-boot he
 
 The health check determines whether the candidate becomes last-known-good or is rolled back.
 
+## 8.3 Core OS Health Gate
+
+After the manifest health checks pass, `os-customization-check` also waits
+until the Core OS Health monitor reports every Critical service healthy
+(`/usr/bin/ci4rail-health-status`, exit 0 = healthy), for at most 10 minutes
+(ci4rail/yocto-images#162). Only then does it commit; at the deadline it rolls
+back with the monitor's reason and reboots. The command path and timings are
+fixed in `os_customization.manager` and are not configurable from the
+environment or `/etc`, so a customization cannot weaken the gate. The wait
+runs without the lifecycle lock; afterwards the helper re-checks that the same
+candidate is still pending before it commits or rolls back. A Core OS without
+`ci4rail-health-status` skips the gate.
+
 ---
 
 # 9. Commit

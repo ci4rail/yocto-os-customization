@@ -28,7 +28,9 @@ The module must support both forms of Mender operation:
 
 * **Managed:** Return `Automatic` to `NeedsArtifactReboot`. Mender reboots and
   the module's post-reboot handling waits for the manager's health result
-  before Mender commits the Artifact.
+  before Mender commits the Artifact. That result includes the Core OS
+  Critical services being healthy (up to 10 min), so the module waits up to
+  `OS_CUSTOMIZATION_HEALTH_TIMEOUT` seconds (default 1200).
 * **Standalone:** `mender-update install <artifact>` does not perform the
   reboot/verify-reboot sequence. Its caller (for example `moducop-api-server`)
   requests the reboot after a successful installation, then reads

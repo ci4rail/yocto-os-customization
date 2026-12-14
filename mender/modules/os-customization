@@ -136,7 +136,12 @@ def _rollback() -> None:
 
 def _verify_after_reboot() -> int:
     manager = CustomizationManager(root=_root(), issue_path=_issue_path())
-    timeout = int(os.environ.get("OS_CUSTOMIZATION_HEALTH_TIMEOUT", "300"))
+    # os-customization-check may wait up to 10 min for the Core OS Critical
+    # services before it commits or rolls back (ci4rail/yocto-images#162),
+    # after the boot itself and the manifest health checks.  Wait longer than
+    # that, otherwise Mender fails the deployment while the decision is still
+    # pending.
+    timeout = int(os.environ.get("OS_CUSTOMIZATION_HEALTH_TIMEOUT", "1200"))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         status = manager.read_status()

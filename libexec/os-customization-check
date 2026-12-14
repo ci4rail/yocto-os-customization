@@ -27,7 +27,7 @@ def _prepend_pythonpath() -> None:
 
 _prepend_pythonpath()
 
-from os_customization.manager import CustomizationError, CustomizationManager
+from os_customization.manager import CustomizationError, CustomizationManager, wait_until_core_os_healthy
 
 
 def reboot_if_requested() -> None:
@@ -42,6 +42,43 @@ def rollback(manager: CustomizationManager, reason: str) -> None:
     manager.rollback(reason=reason)
 
 
+def check_candidate(manager: CustomizationManager, boot_selection_path: Path) -> tuple[str, object, object]:
+    """Run the candidate's own checks; return (decision, slot, version).
+
+    decision is "none" (no candidate), "failed" (already rolled back) or
+    "passed" (manifest checks passed, Core OS health still to be awaited).
+    """
+    status = manager.read_status()
+    candidate_slot = status.get("candidate_slot")
+    if not candidate_slot:
+        return "none", None, None
+
+    matched, reason = manager.candidate_activation_matches(boot_selection_path)
+    if not matched:
+        rollback(manager, reason)
+        return "failed", candidate_slot, None
+
+    try:
+        result = manager.run_health_checks(slot_name=candidate_slot)
+    except CustomizationError as exc:
+        rollback(
+            manager,
+            f"candidate slot {candidate_slot} has invalid health checks: {exc}",
+        )
+        return "failed", candidate_slot, None
+    if not result["passed"]:
+        failed_checks = [check for check in result["checks"] if not check["passed"]]
+        rollback(
+            manager,
+            f"candidate slot {candidate_slot} failed health checks: "
+            f"{json.dumps(failed_checks, sort_keys=True)}",
+        )
+        return "failed", candidate_slot, None
+
+    print(f"os-customization-check: candidate slot {candidate_slot} passed health checks", file=sys.stderr)
+    return "passed", candidate_slot, status.get("candidate_version")
+
+
 def main() -> int:
     root = Path(os.environ.get("OS_CUSTOMIZATION_ROOT", "/data/os-customization"))
     max_attempts = int(os.environ.get("OS_CUSTOMIZATION_MAX_ATTEMPTS", "3"))
@@ -52,43 +89,38 @@ def main() -> int:
 
     try:
         with manager.operation_lock():
+            decision, candidate_slot, candidate_version = check_candidate(manager, boot_selection_path)
+            if decision == "none":
+                return 0
+            if decision == "failed":
+                reboot_if_requested()
+                return 1
+
+        # Commit only once the Core OS Critical services are healthy too
+        # (ci4rail/yocto-images#162), so a customization that breaks docker,
+        # mender or networking does not stick.  This can take up to 10 min, so
+        # wait without the lifecycle lock: status queries must keep working.
+        healthy, reason = wait_until_core_os_healthy()
+        print(f"os-customization-check: Core OS health: {reason}", file=sys.stderr)
+
+        with manager.operation_lock():
             status = manager.read_status()
-            candidate_slot = status.get("candidate_slot")
-            if not candidate_slot:
-                return 0
-
-            matched, reason = manager.candidate_activation_matches(boot_selection_path)
-            if not matched:
-                rollback(manager, reason)
-                reboot_if_requested()
-                return 1
-
-            try:
-                result = manager.run_health_checks(slot_name=candidate_slot)
-            except CustomizationError as exc:
-                rollback(
-                    manager,
-                    f"candidate slot {candidate_slot} has invalid health checks: {exc}",
+            if (status.get("candidate_slot"), status.get("candidate_version")) != (candidate_slot, candidate_version):
+                print(
+                    f"os-customization-check: candidate slot {candidate_slot} changed while waiting "
+                    "for Core OS health; leaving it alone",
+                    file=sys.stderr,
                 )
+                return 1
+            if not healthy:
+                rollback(manager, f"candidate slot {candidate_slot}: {reason}")
                 reboot_if_requested()
                 return 1
-            if result["passed"]:
-                print(f"os-customization-check: candidate slot {candidate_slot} passed health checks", file=sys.stderr)
-                manager.commit()
-                return 0
-
-            failed_checks = [check for check in result["checks"] if not check["passed"]]
-            rollback(
-                manager,
-                f"candidate slot {candidate_slot} failed health checks: "
-                f"{json.dumps(failed_checks, sort_keys=True)}",
-            )
-            reboot_if_requested()
-            return 1
+            manager.commit()
+            return 0
     except (CustomizationError, subprocess.CalledProcessError) as exc:
         print(f"os-customization-check: {exc}", file=sys.stderr)
         return 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
