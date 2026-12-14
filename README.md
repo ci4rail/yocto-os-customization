@@ -32,7 +32,8 @@ The main entry points are:
 1. Build or prepare an extracted payload containing `manifest.json` and `etc/`.
 2. Validate or install it with `os-customization-set`.
 3. Reboot so preinit selects the candidate slot and mounts the overlay.
-4. Let `os-customization-check.service` verify the candidate.
+4. Let `os-customization-check.service` verify the candidate: its manifest
+   health checks, then the Core OS Critical services (max 10 min).
 5. Commit on success or roll back to the last-known-good slot on failure.
 
 ## Commands

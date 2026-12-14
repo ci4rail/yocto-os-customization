@@ -213,7 +213,18 @@ selection reason.
 #### Health checks
 
 Health checks run after the candidate payload has been selected at boot. Every
-check must pass for the candidate to be committed. Supported checks are:
+check must pass for the candidate to be committed.
+After every manifest check has passed, the candidate is committed only once the
+Core OS reports all its Critical services (mender-updated, mender-authd, docker,
+containerd, systemd-networkd) healthy. The helper polls
+`/usr/bin/ci4rail-health-status` (exit status 0 means healthy) for at most
+10 minutes. If the Core OS is not healthy by then, the candidate is rolled back
+with the monitor's last reason, exactly like a failed manifest check. This gate
+belongs to the Core OS and cannot be changed or disabled by a customization. On
+a Core OS release without a Health monitor (no `ci4rail-health-status`), the
+gate is skipped and the manifest checks alone decide.
+
+Supported checks are:
 
 | Type | Required fields | Meaning |
 | --- | --- | --- |
@@ -291,9 +302,11 @@ validate payload
   -> mark that slot as candidate
   -> reboot
   -> boot candidate configuration
-  -> health checks
-      -> pass: commit as active and last-known-good
+  -> manifest health checks
       -> fail: select last-known-good and reboot
+      -> pass: wait for Core OS Critical services to be healthy (max 10 min)
+          -> healthy: commit as active and last-known-good
+          -> deadline passed: select last-known-good and reboot
 ```
 
 The manager never changes the running `/etc` during installation. It writes a
@@ -422,7 +435,10 @@ one state machine. In particular, Mender must not record a successful Artifact
 before the candidate's runtime health checks pass. A practical design is for
 the module's post-reboot verification to wait for the customization manager to
 report either `committed` or `rolled-back`; on rollback it returns failure so
-Mender enters its rollback path. Do not use the current adapter's implicit
+Mender enters its rollback path. The module waits for this result for
+`OS_CUSTOMIZATION_HEALTH_TIMEOUT` seconds (default 1200), which must exceed the
+10-minute Core OS health deadline of `os-customization-check` plus boot and
+manifest check time. Do not use the current adapter's implicit
 reboot when it is called by the module.
 
 ### Managed and standalone operation
@@ -626,8 +642,19 @@ a candidate is pending, its helper:
 1. Verifies that the early boot marker says this candidate was actually
    selected.
 2. Runs the manifest health checks.
-3. Commits the candidate on success.
-4. Rolls it back and requests a reboot on failure.
+3. Waits until `/usr/bin/ci4rail-health-status` reports the Core OS Critical
+   services healthy, for at most 10 minutes. It polls every 5 seconds and
+   releases the lifecycle lock while waiting, so `os-customization-set status`
+   keeps answering. If the candidate changed in the meantime (for example a
+   manual rollback), it leaves the candidate alone.
+4. Commits the candidate when both passed.
+5. Rolls it back and requests a reboot when a check failed or the Core OS was
+   not healthy by the deadline.
+
+The Core OS health deadline, poll interval and command path are fixed in the
+Core OS and are not read from the environment. If `ci4rail-health-status` is
+not installed (a Core OS release without the Health monitor), step 3 is skipped.
+The service has no start timeout: the helper decides commit or rollback itself.
 
 Set `OS_CUSTOMIZATION_REBOOT=0` when running the helper manually and you need
 to inspect a failed candidate before rebooting. The helper accepts runtime
