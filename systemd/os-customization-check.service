@@ -9,6 +9,10 @@ ConditionPathExists=/data/os-customization/status.json
 
 [Service]
 Type=oneshot
+# Deliberately no TimeoutStartSec (infinite for Type=oneshot): after the
+# manifest health checks the helper waits up to 10 min for the Core OS
+# Critical services (ci4rail/yocto-images#162) and must then commit or roll
+# back itself.  Killing it would leave the candidate pending.
 Environment=PYTHONPATH=/usr/lib/os-customization/python
 Environment=OS_CUSTOMIZATION_ROOT=/data/os-customization
 Environment=OS_CUSTOMIZATION_BOOT_SELECTION_PATH=/run/os-customization/boot-selection.json
