@@ -216,7 +216,7 @@ Health checks run after the candidate payload has been selected at boot. Every
 check must pass for the candidate to be committed.
 After every manifest check has passed, the candidate is committed only once the
 Core OS reports all its Critical services (mender-updated, mender-authd, docker,
-containerd, systemd-networkd) healthy. The helper polls
+containerd, NetworkManager) healthy. The helper polls
 `/usr/bin/ci4rail-health-status` (exit status 0 means healthy) for at most
 10 minutes. If the Core OS is not healthy by then, the candidate is rolled back
 with the monitor's last reason, exactly like a failed manifest check. This gate
